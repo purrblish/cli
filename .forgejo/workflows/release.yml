@@ -1,0 +1,60 @@
+name: release
+
+on:
+  release:
+    types:
+      - published
+  workflow_dispatch:
+
+jobs:
+  docker-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: https://code.schub.bar/actions/checkout@v7
+
+      - uses: https://code.schub.bar/actions/docker-login-action@v4
+        with:
+          registry: code.schub.bar
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.CODESCHUBBAR_PACKAGE_TOKEN }}
+      - uses: https://code.schub.bar/actions/docker-login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.MIRROR_TO_GITHUB_TOKEN }}
+      - uses: https://code.schub.bar/actions/docker-login-action@v4
+        with:
+          registry: docker.io
+          username: ${{ secrets.MIRROR_TO_DOCKERHUB_USER }}
+          password: ${{ secrets.MIRROR_TO_DOCKERHUB_TOKEN }}
+
+      - uses: https://code.schub.bar/actions/docker-metadata-action@v6
+        id: docker-meta
+        with:
+          images: |
+            code.schub.bar/${{ github.repository }}
+            ghcr.io/${{ github.repository }}
+            docker.io/skyschub/purrpush
+          tags: |
+            type=semver,pattern={{version}}
+            type=raw,value=latest
+      - uses: https://code.schub.bar/actions/docker-build-push-action@v7
+        id: docker_build
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.docker-meta.outputs.tags }}
+          labels: ${{ steps.docker-meta.outputs.labels }}
+
+      - id: artifact_packaging
+        name: packaging artifact
+        run: |
+          mkdir out/ && cd out/
+          container=$(docker create ${{ steps.docker_build.outputs.imageid }})
+          docker cp $container:/app/purrpush .
+          echo "version=$(./purrpush --version | awk -F ' ' '{print $2}')" >> $GITHUB_OUTPUT
+          tar -cvf purrpush.tar purrpush
+      - uses: https://code.schub.bar/actions/forgejo-upload-artifact@v5
+        with:
+          name: purrpush-${{ steps.artifact_packaging.outputs.version }}-linux-amd64.tar.zip
+          path: ./out/purrpush.tar

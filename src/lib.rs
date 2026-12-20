@@ -1,0 +1,127 @@
+mod archive;
+mod batch;
+mod compress;
+mod purrignore;
+mod site;
+mod state;
+
+use std::path::PathBuf;
+
+use anyhow::Context;
+
+use crate::{
+    archive::archive,
+    batch::plan,
+    compress::{Variants, precompress},
+    purrignore::IgnoreList,
+    site::Site,
+    state::{diff, scan},
+};
+
+const HEADERS_FILE: &str = "purrblish.headers.json";
+const REDIRECTS_FILE: &str = "purrblish.redirects.json";
+const DELETE_FILE: &str = "purrblish.delete.json";
+
+const MIB: u64 = 1024 * 1024;
+
+/// Syncs a directory to a site hosted by purrblish, pushing only the files
+/// that changed.
+#[derive(Default, clap::Parser)]
+#[command(version, about)]
+pub struct Options {
+    /// URL of the site to deploy to, e.g. `https://example.com/`. Could also
+    /// be the deploy host if set up by your host.
+    #[arg(long, env = "PURRPUSH_URL")]
+    pub url: String,
+
+    /// One of the site's deploy passwords.
+    #[arg(long, env = "PURRPUSH_PASSWORD", hide_env_values = true)]
+    pub password: String,
+
+    /// Directory whose contents the site should end up with. A `.purrignore`
+    /// in it lists what to leave out, in the format of a `.gitignore`.
+    #[arg(long, env = "PURRPUSH_SOURCE")]
+    pub source: PathBuf,
+
+    /// Also deploy a brotli variant of every text file, which the server
+    /// hands out to browsers that accept it.
+    #[arg(long, env = "PURRPUSH_COMPRESS")]
+    pub compress: bool,
+
+    /// Split the push into uploads of at most this many mebibytes, for
+    /// when it is larger than the server accepts in one go.
+    #[arg(long, env = "PURRPUSH_MAX_BATCH", value_name = "MIB")]
+    pub max_batch: Option<u64>,
+
+    /// Don't actually make any changes.
+    #[arg(long, env = "PURRPUSH_DRY_RUN")]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Summary {
+    pub uploaded: Vec<String>,
+    pub deleted: Vec<String>,
+    pub headers_changed: bool,
+    pub redirects_changed: bool,
+}
+
+impl Summary {
+    pub fn is_noop(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+pub fn push(options: &Options) -> anyhow::Result<Summary> {
+    let ignore = IgnoreList::load(&options.source)?;
+    let mut local = scan(&options.source, &ignore)?;
+
+    let site = Site::new(&options.url, &options.password);
+    let deployed = site.state()?;
+    let has_revision = deployed.is_some();
+
+    let mut remote = deployed.unwrap_or_default();
+    remote.files.retain(|path, _| !ignore.ignores_remote(path));
+
+    let mut variants = if options.compress {
+        precompress(&options.source, &mut local, &remote)?
+    } else {
+        Variants::new()
+    };
+
+    let summary = diff(&local, &remote);
+    if summary.is_noop() {
+        return Ok(summary);
+    }
+
+    let max_bytes = match options.max_batch {
+        Some(mib) => mib.saturating_mul(MIB),
+        None => u64::MAX,
+    };
+    let batches = plan(&options.source, &local, &variants, &summary, max_bytes)?;
+    if options.dry_run {
+        return Ok(summary);
+    }
+
+    let mut revision = has_revision.then_some(remote.revision);
+    drop(remote.files);
+    for (sent, batch) in batches.iter().enumerate() {
+        let deployed = archive(&options.source, &local, &mut variants, batch)
+            .and_then(|archive| site.deploy(archive, revision.as_deref()));
+        revision = Some(match sent {
+            0 => deployed?,
+            _ => deployed.with_context(|| {
+                format!(
+                    "upload {} of {} failed, the ones before it are live; run again to finish",
+                    sent + 1,
+                    batches.len()
+                )
+            })?,
+        });
+    }
+    Ok(summary)
+}
+
+fn extension(path: &str) -> &str {
+    path.rsplit_once('.').map_or("", |(_, extension)| extension)
+}

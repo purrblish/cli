@@ -1,0 +1,33 @@
+name: build
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/build-push-action@v7
+        id: docker_build
+        with:
+          context: .
+          push: false
+      - id: artifact_packaging
+        name: packaging artifact
+        run: |
+          mkdir out/ && cd out/
+          container=$(docker create ${{ steps.docker_build.outputs.imageid }})
+          docker cp $container:/app/purrpush .
+          echo "version=$(./purrpush --version | awk -F ' ' '{print $2}')" >> $GITHUB_OUTPUT
+          tar -cvf purrpush.tar purrpush
+      - uses: actions/upload-artifact@v7
+        with:
+          name: purrpush-${{ steps.artifact_packaging.outputs.version }}-linux-amd64.tar
+          path: ./out/purrpush.tar
