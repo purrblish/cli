@@ -36,7 +36,7 @@ jobs:
           tags: |
             code.schub.bar/${{ github.repository }}:develop,
             ghcr.io/${{ github.repository }}:develop,
-            docker.io/skyschub/purrpush:develop,
+            docker.io/${{ github.repository }}:develop,
 
       - id: artifact_packaging
         name: packaging artifact

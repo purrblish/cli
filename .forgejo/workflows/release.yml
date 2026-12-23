@@ -34,7 +34,7 @@ jobs:
           images: |
             code.schub.bar/${{ github.repository }}
             ghcr.io/${{ github.repository }}
-            docker.io/skyschub/purrpush
+            docker.io/${{ github.repository }}
           tags: |
             type=semver,pattern={{version}}
             type=raw,value=latest
