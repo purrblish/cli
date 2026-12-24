@@ -119,9 +119,9 @@ fn plain() -> Options {
     Options::default()
 }
 
-fn compressing() -> Options {
+fn uncompressed() -> Options {
     Options {
-        compress: true,
+        skip_compression: true,
         ..Options::default()
     }
 }
@@ -129,7 +129,7 @@ fn compressing() -> Options {
 fn batching() -> Options {
     Options {
         max_batch: Some(1),
-        ..Options::default()
+        ..uncompressed()
     }
 }
 
@@ -232,7 +232,7 @@ fn compress_deploys_variants() {
         ("tiny.html", "too small to bother"),
         ("photo.jpg", &photo),
     ];
-    let outcome = run(compressing(), &local, None);
+    let outcome = run(plain(), &local, None);
     assert_eq!(
         outcome.uploads,
         ["PUT: index.html index.html.br photo.jpg tiny.html"]
@@ -251,9 +251,9 @@ fn compress_deploys_variants() {
 fn compress_keeps_the_variants_of_unchanged_files() {
     let page = "<p>meow meow meow</p>\n".repeat(200);
     let deployed = [("index.html", page.as_str()), ("index.html.br", "brotli")];
-    assert!(uploads(compressing(), &deployed[..1], Some(&deployed)).is_empty());
+    assert!(uploads(plain(), &deployed[..1], Some(&deployed)).is_empty());
     assert_eq!(
-        uploads(plain(), &deployed[..1], Some(&deployed)),
+        uploads(uncompressed(), &deployed[..1], Some(&deployed)),
         ["PATCH r0: -index.html.br"]
     );
 }
@@ -265,7 +265,7 @@ fn compress_leaves_variants_of_the_site_alone() {
         ("app.js", script.as_str()),
         ("app.js.br", "the site's own brotli"),
     ];
-    let outcome = run(compressing(), &local, None);
+    let outcome = run(plain(), &local, None);
     assert_eq!(outcome.uploads, ["PUT: app.js app.js.br"]);
     assert_eq!(outcome.sent["app.js.br"], b"the site's own brotli");
 }

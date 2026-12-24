@@ -43,10 +43,10 @@ pub struct Options {
     #[arg(long, env = "PURRPUSH_SOURCE")]
     pub source: PathBuf,
 
-    /// Also deploy a brotli variant of every text file, which the server
-    /// hands out to browsers that accept it.
-    #[arg(long, env = "PURRPUSH_COMPRESS")]
-    pub compress: bool,
+    /// Files get compressed by default if compression makes sense. If you don't
+    /// want this, set this to true to skip.
+    #[arg(long, env = "PURRPUSH_SKIP_COMPRESSION")]
+    pub skip_compression: bool,
 
     /// Split the push into uploads of at most this many mebibytes, for
     /// when it is larger than the server accepts in one go.
@@ -85,11 +85,11 @@ pub fn push(options: &Options) -> anyhow::Result<Summary> {
     let mut remote = deployed.unwrap_or_default();
     remote.files.retain(|path, _| !ignore.ignores_remote(path));
 
-    let mut variants = if options.compress {
+    let mut variants = if options.skip_compression {
+        Variants::new()
+    } else {
         println!("precompressing local files...");
         precompress(&options.source, &mut local, &remote)?
-    } else {
-        Variants::new()
     };
 
     let summary = diff(&local, &remote);
