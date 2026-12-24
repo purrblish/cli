@@ -73,9 +73,11 @@ impl Summary {
 }
 
 pub fn push(options: &Options) -> anyhow::Result<Summary> {
+    println!("scanning local source files...");
     let ignore = IgnoreList::load(&options.source)?;
     let mut local = scan(&options.source, &ignore)?;
 
+    println!("checking currently deployed files...");
     let site = Site::new(&options.url, &options.password);
     let deployed = site.state()?;
     let has_revision = deployed.is_some();
@@ -84,6 +86,7 @@ pub fn push(options: &Options) -> anyhow::Result<Summary> {
     remote.files.retain(|path, _| !ignore.ignores_remote(path));
 
     let mut variants = if options.compress {
+        println!("precompressing local files...");
         precompress(&options.source, &mut local, &remote)?
     } else {
         Variants::new()
@@ -94,6 +97,7 @@ pub fn push(options: &Options) -> anyhow::Result<Summary> {
         return Ok(summary);
     }
 
+    println!("planning upload...");
     let max_bytes = match options.max_batch {
         Some(mib) => mib.saturating_mul(MIB),
         None => u64::MAX,
@@ -106,8 +110,21 @@ pub fn push(options: &Options) -> anyhow::Result<Summary> {
     let mut revision = has_revision.then_some(remote.revision);
     drop(remote.files);
     for (sent, batch) in batches.iter().enumerate() {
-        let deployed = archive(&options.source, &local, &mut variants, batch)
-            .and_then(|archive| site.deploy(archive, revision.as_deref()));
+        let deployed = archive(&options.source, &local, &mut variants, batch).and_then(|archive| {
+            let bytes = archive.metadata()?.len();
+            let size = if bytes < MIB {
+                format!("{} KiB", bytes.div_ceil(1024))
+            } else {
+                format!("{:.1} MiB", bytes as f64 / MIB as f64)
+            };
+            if batches.len() > 1 {
+                println!("uploading {size} ({} of {})...", sent + 1, batches.len());
+            } else {
+                println!("uploading {size}...");
+            }
+            site.deploy(archive, revision.as_deref())
+        });
+
         revision = Some(match sent {
             0 => deployed?,
             _ => deployed.with_context(|| {
