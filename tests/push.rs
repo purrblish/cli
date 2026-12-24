@@ -147,11 +147,9 @@ fn later_pushes_only_send_the_difference() {
     ];
     let outcome = run(plain(), &local, Some(&deployed));
 
-    // sanity check: pages get uploaded after other files, see the impl for
-    // the reason
     assert_eq!(
         outcome.uploads,
-        ["PATCH r0: -old/gone.txt new/added.txt index.html"]
+        ["PATCH r0: -old/gone.txt index.html new/added.txt"]
     );
 
     assert_eq!(outcome.sent["index.html"], b"home v2");
@@ -237,7 +235,7 @@ fn compress_deploys_variants() {
     let outcome = run(compressing(), &local, None);
     assert_eq!(
         outcome.uploads,
-        ["PUT: photo.jpg index.html index.html.br tiny.html"]
+        ["PUT: index.html index.html.br photo.jpg tiny.html"]
     );
 
     let variant = outcome.sent["index.html.br"].as_slice();
@@ -301,7 +299,7 @@ fn a_large_push_is_split_into_uploads() {
 }
 
 #[test]
-fn redirects_and_deletions_come_in_the_last_upload() {
+fn deletions_come_in_the_last_upload() {
     let half = half();
     let local = [
         ("a.css", half.as_str()),
@@ -321,16 +319,15 @@ fn redirects_and_deletions_come_in_the_last_upload() {
     assert_eq!(
         uploads(batching(), &local, Some(&deployed)),
         [
-            "PATCH r0: a.css b.js",
-            "PATCH r1: purrblish.redirects.json -c.png index.html",
+            "PATCH r0: purrblish.redirects.json a.css",
+            "PATCH r1: -c.png b.js index.html",
         ]
     );
 }
 
 #[test]
-fn batches_keep_a_file_and_its_variants_together() {
+fn batches_may_split_a_file_from_its_variant() {
     let half = half();
-    // `app.js` would fit into the first upload, but not with its variant
     let local = [
         ("a.txt", half.as_str()),
         ("app.js", &half),
@@ -338,16 +335,15 @@ fn batches_keep_a_file_and_its_variants_together() {
     ];
     assert_eq!(
         uploads(batching(), &local, None),
-        ["PUT: a.txt", "PATCH r1: app.js app.js.br"]
+        ["PUT: a.txt app.js", "PATCH r1: app.js.br"]
     );
 
-    // a variant that goes away does so in the upload that changes its file,
-    // not with the other deletions at the end
+    // a variant that goes away does so with the other deletions at the end
     let local = [("app.js", half.as_str()), ("big.bin", &half)];
     let deployed = [("a.txt", "a"), ("app.js", "j"), ("app.js.br", "b")];
     assert_eq!(
         uploads(batching(), &local, Some(&deployed)),
-        ["PATCH r0: -app.js.br app.js", "PATCH r1: -a.txt big.bin"]
+        ["PATCH r0: app.js big.bin", "PATCH r1: -a.txt -app.js.br"]
     );
 }
 

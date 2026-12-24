@@ -1,15 +1,9 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::Path,
-};
+use std::path::Path;
 
 use anyhow::{Context, ensure};
 
 use crate::{
-    HEADERS_FILE, MIB, REDIRECTS_FILE, Summary, archive,
-    compress::{self, Variants},
-    extension,
-    state::LocalState,
+    HEADERS_FILE, MIB, REDIRECTS_FILE, Summary, archive, compress::Variants, state::LocalState,
 };
 
 #[derive(Debug, Default)]
@@ -58,14 +52,8 @@ impl<'a> Batch<'a> {
 }
 
 /// Splits the push into uploads whose archives are at most `max_bytes`
-/// long. Each one goes live when it arrives, so they are put in an order
-/// that keeps the site in one piece in between. This probably is compeltely
-/// overengineered, and nobody will ever noticed this, but I had fun.
-///
-/// - Header rules go first, so that no new file is served without them.
-/// - Pages go after the other files, because they link to them.
-/// - Redirects and deletions go last. Until then, the pages that are live
-///   may still link to what is about to go away.
+/// long. Each one goes live when it arrives. Deletions go last: until then,
+/// the pages that are live may still link to what is about to go away.
 pub fn plan<'a>(
     source: &Path,
     local: &LocalState,
@@ -73,37 +61,7 @@ pub fn plan<'a>(
     summary: &'a Summary,
     max_bytes: u64,
 ) -> anyhow::Result<Vec<Batch<'a>>> {
-    // the server sends a precompressed variant with the `ETag` of the file
-    // it belongs to. If a file went live next to variants of its previous
-    // version, browsers would keep the old contents under the new `ETag`. we
-    // have to make sure to keep them together, even if it's only a tiny time
-    // period.
-    let uploaded: BTreeSet<&str> = summary.uploaded.iter().map(String::as_str).collect();
-    let owner = |path: &'a str| match path.strip_suffix(compress::SUFFIX) {
-        Some(file) if uploaded.contains(file) => file,
-        _ => path,
-    };
-
-    let mut files = BTreeMap::<&str, Batch>::new();
-    for path in &summary.uploaded {
-        let len = match variants.get(path) {
-            Some(variant) => variant.len() as u64,
-            None => {
-                let metadata = source.join(path).metadata();
-                metadata.with_context(|| format!("read {path}"))?.len()
-            }
-        };
-        files.entry(owner(path)).or_default().upload(path, len);
-    }
-    let mut deleted = Vec::new();
-    for path in &summary.deleted {
-        match files.get_mut(owner(path)) {
-            Some(file) => file.delete(path),
-            None => deleted.push(path.as_str()),
-        }
-    }
-
-    // things that have to stay together
+    // the pieces of the push, none of which can be split any further
     let mut units = Vec::new();
     if summary.headers_changed {
         let len = serde_json::to_vec(&local.headers)?.len() as u64;
@@ -114,14 +72,6 @@ pub fn plan<'a>(
         };
         units.push((HEADERS_FILE.to_owned(), rules));
     }
-    let (pages, others): (Vec<_>, Vec<_>) = files.into_iter().partition(|(path, _)| is_page(path));
-    for (path, file) in others.into_iter().chain(pages) {
-        let name = match file.uploaded.len() {
-            1 => path.to_owned(),
-            _ => format!("{path} with its compressed variant"),
-        };
-        units.push((name, file));
-    }
     if summary.redirects_changed {
         let len = serde_json::to_vec(&local.redirects)?.len() as u64;
         let rules = Batch {
@@ -131,7 +81,19 @@ pub fn plan<'a>(
         };
         units.push((REDIRECTS_FILE.to_owned(), rules));
     }
-    for path in deleted {
+    for path in &summary.uploaded {
+        let len = match variants.get(path) {
+            Some(variant) => variant.len() as u64,
+            None => {
+                let metadata = source.join(path).metadata();
+                metadata.with_context(|| format!("read {path}"))?.len()
+            }
+        };
+        let mut file = Batch::default();
+        file.upload(path, len);
+        units.push((path.clone(), file));
+    }
+    for path in &summary.deleted {
         let mut deletion = Batch::default();
         deletion.delete(path);
         units.push((format!("the deletion of {path}"), deletion));
@@ -151,9 +113,4 @@ pub fn plan<'a>(
         }
     }
     Ok(batches)
-}
-
-fn is_page(path: &str) -> bool {
-    let extension = extension(path);
-    extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")
 }
