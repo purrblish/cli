@@ -1,5 +1,6 @@
 [package]
 authors = ["Sky Schubert <sky@overengineer.dev>"]
+description = "Purrpush is a little CLI helper tool designed to deploy sites to Purrblish."
 edition = "2024"
 homepage = "https://purrblish.com/"
 license = "Apache-2.0"
